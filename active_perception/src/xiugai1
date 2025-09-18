@@ -1,0 +1,177 @@
+void FrontierFinder::getFullCostMatrix(
+    const Vector3d &cur_pos, const Vector3d &cur_vel, const Vector3d cur_yaw,
+    Eigen::MatrixXd &mat)
+{
+  // ... [其他代码保持不变] ...
+
+  for (auto &ftr : frontiers_)
+  {
+    Viewpoint vj = ftr.viewpoints_.front();
+    vector<Vector3d> path;
+
+    // 原有基础成本计算
+    double base_cost = ViewNode::computeCost(
+        cur_pos, vj.pos_, cur_yaw[0], vj.yaw_, cur_vel, cur_yaw[1], path);
+
+    // +++ 新增：计算当前边界点的修正项 delta_C_branch +++
+    double delta_C_branch = 0.0;
+    {
+      // 几何特征计算
+      Eigen::Vector3d dir_cur_to_ftr = ftr.average_ - cur_pos;
+      double D_cur_ftr = dir_cur_to_ftr.norm();
+      double S_j = ftr.cells_.size();
+      double theta_cur_ftr = 0.0;
+
+      if (D_cur_ftr > 1e-3)
+      {
+        theta_cur_ftr = angleBetweenVectors(dir_cur_to_ftr, predicted_axis_dir_);
+      }
+
+      // 三个修正项（使用类成员权重）
+      double term1 = w_b_ * ftr.boundary_cost * sin(theta_cur_ftr);
+      double small_area_bonus = ftr.smallArea ? 0.6 : 0.0;
+      double term2 = -w_f_ * ftr.small_area_prob * (1 + small_area_bonus);
+      double term3 = w_c_ * (D_cur_ftr / (S_j + 1));
+      delta_C_branch = -1 * term1 + term2 + term3;
+    }
+
+    // 最终成本 = 基础成本 + 修正项 + 其他启发项
+    double flyCost = base_cost + delta_C_branch; // 加入修正项
+    // ... [保留您原有的启发项计算] ...
+    mat(0, j++) = flyCost;
+  }
+}void FrontierFinder::getFullCostMatrix(
+      const Vector3d &cur_pos, const Vector3d &cur_vel, const Vector3d cur_yaw,
+      Eigen::MatrixXd &mat)
+  {
+    if (false)
+    {
+      int dim = frontiers_.size() + 2;
+      mat.resize(dim, dim);
+
+      int i = 1, j = 1;
+      for (auto ftr : frontiers_)
+      {
+        for (auto cs : ftr.costs_)
+          mat(i, j++) = cs;
+        ++i;
+        j = 1;
+      }
+
+      for (auto ftr : frontiers_)
+      {
+        Viewpoint vj = ftr.viewpoints_.front();
+        vector<Vector3d> path;
+        mat(0, j) = mat(j, 0) =
+            ViewNode::computeCost(cur_pos, vj.pos_, cur_yaw[0], vj.yaw_, cur_vel, cur_yaw[1], path);
+        ++j;
+      }
+      for (j = 1; j < dim - 1; ++j)
+      {
+        mat(dim - 1, j) = mat(j, dim - 1) = 100;
+      }
+      mat(0, dim - 1) = mat(dim - 1, 0) = -10000;
+    }
+    else
+    {
+      int dimen = frontiers_.size();
+      mat.resize(dimen + 1, dimen + 1);
+      
+      int i = 1, j = 1;
+      for (auto ftr : frontiers_)
+      {
+        for (auto cs : ftr.costs_)
+        {
+          mat(i, j++) = cs;
+        }
+        ++i;
+        j = 1;
+      }
+
+      mat.leftCols<1>().setZero();
+      for (auto &ftr : frontiers_)
+      {
+        Viewpoint vj = ftr.viewpoints_.front();
+        vector<Vector3d> path;
+
+        double ftr_x = ftr.average_[0];
+        double ftr_y = ftr.average_[1];
+        double min_x = std::min(x_bound_max - ftr_x, ftr_x - x_bound_min);
+        double min_y = std::min(y_bound_max - ftr_y, ftr_y - y_bound_min);
+
+        double min_dis_edge = std::min(min_x, min_y);
+        if ((min_x < 4 || min_y < 4) && (cur_pos - vj.pos_).norm() < 3)
+        {
+          if (min_dis_edge == min_x)
+            min_dis_edge -= ((y_bound_max - y_bound_min) / 2 - min_y) * 3.0;
+          else
+            min_dis_edge -= ((x_bound_max - x_bound_min) / 2 - min_x) * 3.0;
+        }
+
+        if (min_x < 4 && min_y < 4 && (cur_pos - vj.pos_).norm() < 3)
+        {
+          min_dis_edge -= 20;
+        }
+
+        Vector3d pos_dir = (cur_pos - vj.pos_).normalized();
+        double angle = fabs(acos(pos_dir.dot(cur_vel.normalized())));
+        if (angle > M_PI)
+          angle = 2 * M_PI - angle;
+
+        Eigen::Vector3d ftr_dir = (ftr.average_ - vj.pos_).normalized();
+
+        double pre_info = 5;
+
+        if ((cur_pos - vj.pos_).norm() > 3 && (cur_pos - vj.pos_).norm() < 8 && min_dis_edge > 5)
+          min_dis_edge *= 1.3;
+        
+        if ((cur_pos - vj.pos_).norm() > 8)
+          min_dis_edge *= 1.5;
+
+        if(vj.pos_[2] > 2.5  && vj.pos_[2] <= 4)
+          min_dis_edge += 10;
+        if(vj.pos_[2] > 4)
+          min_dis_edge += 20;
+
+        double pre_para = 5;
+        if ((cur_pos - vj.pos_).norm() < 3 && ftr.average_[2] < 2)
+        {
+          for (int i = 1; i < 30; i++)
+          {
+            int temp_num = 0;
+            Eigen::Vector3d temp_pos = ftr.average_ + ftr_dir * 0.1 * i;
+            if (!edt_env_->sdf_map_->isInBox(temp_pos) || edt_env_->sdf_map_->getInflateOccupancy(temp_pos) == 1)
+            {
+              ftr.smallArea = true;
+              if (i > 5)
+              {
+                pre_info = 0.1 * i;
+                if (i < 15)
+                  pre_para = 15;
+              }
+              break;
+            }
+
+            if (i > 5 && edt_env_->sdf_map_->getOccupancy(temp_pos) == SDFMap::FREE)
+            {
+              ftr.smallArea = true;
+              if (i > 15 && i < 30)
+                pre_info = 3.5;
+              break;
+            }
+          }
+        }
+
+        bool recovery = false;
+        if (recovery)
+        {
+          min_dis_edge = 0;
+          angle = 0;
+          pre_info = 5;
+        }
+
+        double flyCost = ViewNode::computeCost(cur_pos, vj.pos_, cur_yaw[0], vj.yaw_, cur_vel, cur_yaw[1], path) + min_dis_edge * 0.5 + angle * 0.05;// - (5 - pre_info) * pre_para;
+        mat(0, j++) = flyCost;
+      }
+    }
+  }
